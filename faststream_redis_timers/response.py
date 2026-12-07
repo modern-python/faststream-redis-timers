@@ -1,8 +1,12 @@
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from faststream.response.publish_type import PublishType
 from faststream.response.response import BatchPublishCommand, PublishCommand
+
+
+if TYPE_CHECKING:
+    from redis.asyncio.client import Pipeline
 
 
 def resolve_activate_at(activate_in: timedelta, activate_at: datetime | None) -> datetime:
@@ -36,6 +40,7 @@ class TimerPublishCommand(BatchPublishCommand):
         destination: str = "",
         headers: dict[str, Any] | None = None,
         reply_to: str = "",
+        pipeline: "Pipeline | None" = None,
     ) -> None:
         super().__init__(
             message,
@@ -47,6 +52,7 @@ class TimerPublishCommand(BatchPublishCommand):
             reply_to=reply_to,
         )
         self.timer_id = timer_id
+        self.pipeline = pipeline
         self.activate_at = activate_at if activate_at is not None else datetime.now(tz=UTC)
 
     @classmethod

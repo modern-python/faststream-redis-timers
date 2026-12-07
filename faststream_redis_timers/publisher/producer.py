@@ -36,7 +36,9 @@ class TimersProducer:
             correlation_id=cmd.correlation_id or "",
             serializer=self.serializer,
         )
-        await self._store.schedule(cmd.destination, cmd.timer_id, payload, cmd.activate_at.timestamp())
+        await self._store.schedule(
+            cmd.destination, cmd.timer_id, payload, cmd.activate_at.timestamp(), pipeline=cmd.pipeline
+        )
 
     async def cancel(self, full_topic: str, timer_id: str) -> None:
         await self._store.remove(full_topic, timer_id)

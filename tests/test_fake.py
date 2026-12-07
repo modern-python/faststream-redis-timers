@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from redis.asyncio import Redis
 
 from faststream_redis_timers import ScheduledTimer, TestTimersBroker, TimersBroker
 
@@ -17,6 +18,15 @@ async def test_fake_broker_subscriber() -> None:
         await tb.publish("hello", topic="topic")
 
     assert result == ["hello"]
+
+
+async def test_fake_broker_rejects_transactional_publish() -> None:
+    broker = TimersBroker()
+    test_broker = TestTimersBroker(broker)
+    async with Redis() as client, client.pipeline(transaction=True) as pipeline, test_broker:
+        with pytest.raises(NotImplementedError, match="requires real Redis"):
+            await broker.publish("hello", topic="topic", pipeline=pipeline)
+        assert test_broker.scheduled_timers == []
 
 
 async def test_fake_broker_publisher() -> None:

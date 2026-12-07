@@ -96,6 +96,9 @@ class FakeTimersProducer(TimersProducer):
         self.scheduled_timers = scheduled_timers if scheduled_timers is not None else []
 
     async def publish(self, cmd: TimerPublishCommand) -> None:
+        if cmd.pipeline is not None:
+            msg = "Transactional publish requires real Redis; use TestTimersBroker(with_real=True)."
+            raise NotImplementedError(msg)
         payload = await TimerMessageFormat.encode(
             message=cmd.body,
             reply_to=cmd.reply_to,

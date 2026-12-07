@@ -76,6 +76,40 @@ async def schedule_reminder() -> None:
     )
 ```
 
+## Schedule a timer in a Redis transaction
+
+Pass a transactional async redis-py pipeline to `TimersBroker.publish()` to write business state and
+schedule a timer in the same `EXEC`. With the default zero delay, a timer subscriber can relay the
+event to a downstream broker as soon as the transaction succeeds.
+
+```python
+async with client.pipeline(transaction=True) as pipeline:
+    pipeline.hset("assignment:42", mapping={"owner": "operator-a"})
+    timer_id = await broker.publish(
+        {"assignment_id": 42},
+        topic="assignment-notifications",
+        timer_id="assignment:42:v1",
+        pipeline=pipeline,
+    )
+    await pipeline.execute()
+```
+
+The pipeline must target the same single-primary Redis deployment and logical database as the broker
+and use compatible key encoding. When using `WATCH`, call `pipeline.multi()` before queuing writes.
+Redis Cluster is unsupported.
+
+The caller owns execution and cleanup. The returned timer ID and publish middleware completion mean
+the timer commands have been queued. Exiting the pipeline context without executing discards the queued
+writes. Check the outcome of `execute()`. Redis does not roll back other writes when a command fails
+during `EXEC`, and a connection loss can leave the outcome unknown. Durability depends on your Redis
+persistence and failover configuration.
+
+Have the relay await the downstream publish and let send errors propagate so the timer can be retried
+after its lease expires. Delivery is at least once, so use an event ID for consumer deduplication.
+Use a distinct timer ID for each event you need delivered, because reusing a pending timer ID replaces
+that timer. To test transactional delivery, use real Redis. The in-memory `TestTimersBroker` raises
+`NotImplementedError` when passed a pipeline.
+
 ## Broker options
 
 | Parameter | Default | Description |
