@@ -9,13 +9,13 @@ sh:
 test *args: down && down
     docker compose run application uv run pytest {{ args }}
 
-# Sentinel failover drills (kill, pause the primary), each on a fresh cluster. Not run in CI.
+# Sentinel failover drills, each on a fresh cluster. Not run in CI.
 test-dr:
     #!/usr/bin/env sh
     set -eu
     compose="docker compose -f docker-compose.dr.yml"
     trap '$compose down --remove-orphans --volumes' EXIT
-    for scenario in kill pause; do
+    for scenario in kill pause outbox_lost_exec; do
         $compose down --remove-orphans --volumes
         $compose run --rm --build dr uv run pytest tests_dr -s -k "$scenario"
     done
