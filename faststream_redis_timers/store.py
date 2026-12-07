@@ -14,6 +14,8 @@ from redis.exceptions import NoScriptError
 
 
 if typing.TYPE_CHECKING:
+    from redis.asyncio.client import Pipeline
+
     from faststream_redis_timers.configs import ConnectionState, RedisClient
 
 
@@ -128,15 +130,36 @@ class TimerStore:
             raise ValueError(msg)
         return keys
 
-    async def schedule(self, full_topic: str, timer_id: str, payload: bytes, activation_ts: float) -> None:
-        """Add a timer to the timeline and store its payload atomically."""
-        tl_key, pl_key, cl_key = self._protocol_keys(full_topic)
-        client = self._connection.client
-        async with client.pipeline(transaction=True) as pipe:
-            pipe.zadd(tl_key, {timer_id: activation_ts})
-            pipe.hset(pl_key, timer_id, payload)
-            pipe.hdel(cl_key, timer_id)
+    async def schedule(
+        self,
+        full_topic: str,
+        timer_id: str,
+        payload: bytes,
+        activation_ts: float,
+        *,
+        pipeline: "Pipeline | None" = None,
+    ) -> None:
+        """Schedule a timer, or queue its writes in the caller's transaction."""
+        keys = self._protocol_keys(full_topic)
+        if pipeline is not None:
+            if not pipeline.explicit_transaction and (pipeline.watching or not pipeline.is_transaction):
+                msg = "Timer scheduling requires a transactional pipeline; call multi() after watch()."
+                raise ValueError(msg)
+            self._queue_schedule(pipeline, keys, timer_id, payload, activation_ts)
+            return
+
+        async with self._connection.client.pipeline(transaction=True) as pipe:
+            self._queue_schedule(pipe, keys, timer_id, payload, activation_ts)
             await pipe.execute()
+
+    @staticmethod
+    def _queue_schedule(
+        pipe: "Pipeline", keys: tuple[str, str, str], timer_id: str, payload: bytes, activation_ts: float
+    ) -> None:
+        tl_key, pl_key, cl_key = keys
+        pipe.zadd(tl_key, {timer_id: activation_ts})
+        pipe.hset(pl_key, timer_id, payload)
+        pipe.hdel(cl_key, timer_id)
 
     async def due(self, full_topic: str, now: float, limit: int) -> list[str]:
         """Return up to *limit* timer IDs whose activation_ts <= *now*.

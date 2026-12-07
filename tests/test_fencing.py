@@ -15,7 +15,10 @@ from .conftest import REDIS_URL
 
 
 @pytest.mark.parametrize("completion", ["ack", "reject"])
-async def test_claimed_timer_completion_preserves_replacement(broker: TimersBroker, completion: str) -> None:
+@pytest.mark.parametrize("transactional", [False, True])
+async def test_claimed_timer_completion_preserves_replacement(
+    broker: TimersBroker, redis_client: Redis, completion: str, transactional: bool
+) -> None:
     entered = asyncio.Event()
     release = asyncio.Event()
     completed = asyncio.Event()
@@ -33,13 +36,22 @@ async def test_claimed_timer_completion_preserves_replacement(broker: TimersBrok
         async with broker:
             await broker.publish("same payload", topic="topic", timer_id="K")
             await asyncio.wait_for(entered.wait(), 5)
-            await broker.publish("same payload", topic="topic", timer_id="K", activate_at=deadline)
+            if transactional:
+                async with redis_client.pipeline(transaction=True) as pipeline:
+                    await broker.publish(
+                        "same payload", topic="topic", timer_id="K", activate_at=deadline, pipeline=pipeline
+                    )
+                    await pipeline.execute()
+            else:
+                await broker.publish("same payload", topic="topic", timer_id="K", activate_at=deadline)
             release.set()
             await asyncio.wait_for(completed.wait(), 5)
             assert await broker.has_pending("topic", "K")
             store = broker.config.broker_config.store
             assert await store.pending("topic", before=deadline.timestamp() - 1) == []
             assert await store.pending("topic", before=deadline.timestamp()) == ["K"]
+            await broker.cancel_timer("topic", "K")
+            assert not await broker.has_pending("topic", "K")
     finally:
         release.set()
         await broker.cancel_all("topic")

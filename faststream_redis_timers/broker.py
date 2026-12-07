@@ -35,6 +35,7 @@ from faststream_redis_timers.subscriber.usecase import TimersSubscriber
 
 if typing.TYPE_CHECKING:
     from faststream._internal.context.repository import ContextRepo
+    from redis.asyncio.client import Pipeline
 
 
 def _require_topic(topic: str) -> None:
@@ -216,6 +217,7 @@ class TimersBroker(
         activate_at: datetime | None = None,
         correlation_id: str | None = None,
         headers: dict[str, typing.Any] | None = None,
+        pipeline: "Pipeline | None" = None,
     ) -> str:
         _require_topic(topic)
         if not timer_id:
@@ -228,6 +230,7 @@ class TimersBroker(
             activate_at=resolve_activate_at(activate_in, activate_at),
             correlation_id=correlation_id or timer_id,
             headers=headers,
+            pipeline=pipeline,
         )
         await self._basic_publish(cmd, producer=self.config.producer)
         return timer_id
