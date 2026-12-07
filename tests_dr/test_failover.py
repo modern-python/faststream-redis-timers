@@ -3,12 +3,17 @@
 import asyncio
 import os
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import timedelta
 
 import pytest
 from redis.asyncio import Redis
+from redis.asyncio.client import Pipeline
+from redis.asyncio.retry import Retry
 from redis.asyncio.sentinel import Sentinel
+from redis.backoff import NoBackoff
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from faststream_redis_timers import TimersBroker
 
@@ -153,3 +158,108 @@ async def test_timers_survive_failover(fail_primary: Callable[[], Awaitable[None
         f"subscriber recovered {subscriber_recovered:.1f}s, redeliveries {len(deliveries) - len(handled_at)}",
     )
     await client.aclose()  # ty: ignore[missing-attribute]
+
+
+@asynccontextmanager
+async def _primary_proxy(drop_exec: asyncio.Event, exec_dropped: asyncio.Event) -> AsyncGenerator[int]:
+    """Forward RESP status replies but withhold the EXEC array when armed."""
+
+    async def proxy(client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter) -> None:
+        primary_reader, primary_writer = await asyncio.open_connection(PRIMARY_HOST, 6379)
+
+        async def forward_requests() -> None:
+            try:
+                while data := await client_reader.read(65536):
+                    primary_writer.write(data)
+                    await primary_writer.drain()
+            finally:
+                primary_writer.close()
+                await primary_writer.wait_closed()
+
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(forward_requests())
+            try:
+                while data := await primary_reader.readline():
+                    if drop_exec.is_set() and data.startswith(b"*"):
+                        exec_dropped.set()
+                    if exec_dropped.is_set():
+                        continue
+                    client_writer.write(data)
+                    await client_writer.drain()
+            finally:
+                client_writer.close()
+                await client_writer.wait_closed()
+
+    async with await asyncio.start_server(proxy, "127.0.0.1", 0) as server:
+        yield server.sockets[0].getsockname()[1]
+
+
+async def _queue_outbox_event(broker: TimersBroker, pipeline: Pipeline, event_id: str) -> None:
+    pipeline.incr(f"business:{event_id}")
+    await broker.publish({"event_id": event_id}, topic="outbox", timer_id=event_id, pipeline=pipeline)
+
+
+async def test_outbox_lost_exec_response_survives_sentinel_failover() -> None:
+    sentinel = Sentinel(SENTINELS)
+    before, after = "before-failover", "after-failover"
+    drop_exec = asyncio.Event()
+    exec_dropped = asyncio.Event()
+    delivered: dict[str, bytes | None] = {}
+    await _wait_sentinels_see_replica()
+    async with (
+        asyncio.timeout(TEST_BUDGET_SECONDS),
+        sentinel.master_for(SERVICE) as client,
+        Redis(host="redis-replica") as replica,
+        _primary_proxy(drop_exec, exec_dropped) as proxy_port,
+        Redis.from_url(
+            f"redis://127.0.0.1:{proxy_port}?protocol=2",
+            max_connections=1,
+            retry=Retry(NoBackoff(), 0),
+            socket_timeout=None,
+        ) as producer,
+    ):
+        broker = TimersBroker(client)
+        replica_broker = TimersBroker(replica)
+
+        @broker.subscriber("outbox", lease_ttl=LEASE_TTL_SECONDS)
+        async def relay(body: dict[str, str]) -> None:
+            event_id = body["event_id"]
+            delivered[event_id] = await client.get(f"business:{event_id}")
+
+        await client.ping()
+        await producer.ping()
+        async with producer.pipeline(transaction=True) as pipeline:
+            await _queue_outbox_event(broker, pipeline, before)
+            drop_exec.set()
+
+            async def execute() -> None:
+                with pytest.raises(RedisConnectionError):
+                    await pipeline.execute()
+
+            async with asyncio.TaskGroup() as tasks:
+                execution = tasks.create_task(execute())
+                async with asyncio.timeout(10):
+                    await exec_dropped.wait()
+                    while True:
+                        if await replica.get(f"business:{before}") == b"1":
+                            break
+                        await asyncio.sleep(0.1)
+                    assert await replica_broker.has_pending("outbox", before)
+                assert not execution.done()
+                await _kill_primary()
+                await asyncio.wait_for(execution, timeout=10)
+
+        deadline = time.monotonic() + RECOVERY_BUDGET_SECONDS
+        await _wait_failed_over(deadline)
+        assert await client.get(f"business:{before}") == b"1"
+        assert await broker.has_pending("outbox", before)
+
+        async with broker, client.pipeline(transaction=True) as pipeline:
+            await _queue_outbox_event(broker, pipeline, after)
+            await pipeline.execute()
+            await _wait_until(lambda: len(delivered) == 2, deadline=deadline, what="both outbox deliveries")
+            while pending := await broker.get_pending_timers("outbox"):
+                assert time.monotonic() < deadline, f"outbox timers never acked: {pending}"
+                await asyncio.sleep(0.1)
+
+        assert delivered == {before: b"1", after: b"1"}
