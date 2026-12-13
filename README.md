@@ -65,6 +65,10 @@ timer_id = await broker.publish(
 )
 ```
 
+<p align="center">
+  <img src="docs/assets/faststream-redis-timers-sticker.png" alt="faststream-redis-timers sticker" width="240">
+</p>
+
 ## How it works
 
 Timers are stored in Redis as two keys **per topic**:
