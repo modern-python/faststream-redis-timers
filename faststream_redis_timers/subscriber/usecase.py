@@ -69,7 +69,6 @@ class TimersSubscriber(TasksMixin, SubscriberUsecase[TimerMessage]):
         config.decoder = timer_parser.decode_message
         super().__init__(config, specification, calls)
         self._config = config
-        self._next_lag_sample = 0.0
 
     @property
     def _client(self) -> "RedisClient":
@@ -103,29 +102,35 @@ class TimersSubscriber(TasksMixin, SubscriberUsecase[TimerMessage]):
             if await self._client.ping():
                 start_signal.set()
 
-        self._next_lag_sample = 0.0
         schedule = PollSchedule(
             base=self._config.timer_sub.polling_interval,
             max_idle=self._config.timer_sub.max_polling_interval,
         )
 
-        limiter = anyio.CapacityLimiter(self._config.timer_sub.max_concurrent)
-        async with anyio.create_task_group() as tg:
-            while self.running:
-                delay: float = 0.0
-                try:
-                    fetched = await self._get_msgs(tg, limiter)
-                except Exception as e:  # noqa: BLE001
-                    self._emit("error", operation="fetch")
-                    self._log(log_level=logging.ERROR, message=f"Message fetch error: {e!r}", exc_info=e)
-                    delay = schedule.delay_after_error()
-                else:
-                    delay = schedule.delay_after_fetch(fetched)
-                finally:
-                    if not start_signal.is_set():
-                        start_signal.set()
-                if delay:
-                    await anyio.sleep(delay)
+        interval = self._outer_config.topic_lag_interval_seconds
+        async with anyio.create_task_group() as sampling:
+            if interval is not None:
+                sampling.start_soon(self._sample_lag, interval)
+            try:
+                limiter = anyio.CapacityLimiter(self._config.timer_sub.max_concurrent)
+                async with anyio.create_task_group() as tg:
+                    while self.running:
+                        delay: float = 0.0
+                        try:
+                            fetched = await self._get_msgs(tg, limiter)
+                        except Exception as e:  # noqa: BLE001
+                            self._emit("error", operation="fetch")
+                            self._log(log_level=logging.ERROR, message=f"Message fetch error: {e!r}", exc_info=e)
+                            delay = schedule.delay_after_error()
+                        else:
+                            delay = schedule.delay_after_fetch(fetched)
+                        finally:
+                            if not start_signal.is_set():
+                                start_signal.set()
+                        if delay:
+                            await anyio.sleep(delay)
+            finally:
+                sampling.cancel_scope.cancel()
 
     async def _get_msgs(
         self,
@@ -133,7 +138,6 @@ class TimersSubscriber(TasksMixin, SubscriberUsecase[TimerMessage]):
         limiter: anyio.CapacityLimiter,
     ) -> int:
         """Fetch and dispatch due timers. Return count fetched, or -1 if back-pressured."""
-        await self._sample_lag()
         stats = limiter.statistics()
         free = int(limiter.total_tokens) - int(stats.borrowed_tokens) - int(stats.tasks_waiting)
         if free <= 0:
@@ -195,18 +199,16 @@ class TimersSubscriber(TasksMixin, SubscriberUsecase[TimerMessage]):
     def _emit(self, event: str, **tags: typing.Any) -> None:
         _safe_emit(self._outer_config.store.metrics_recorder, event, {"topic": self._config.full_topic, **tags})
 
-    async def _sample_lag(self) -> None:
-        interval = self._outer_config.topic_lag_interval_seconds
-        if interval is None or time.monotonic() < self._next_lag_sample:
-            return
-        self._next_lag_sample = time.monotonic() + interval
-        try:
-            with anyio.fail_after(min(interval, self._config.timer_sub.effective_command_timeout)):
-                age = await self._outer_config.store.oldest_due_age(self._config.full_topic)
-        except Exception:  # noqa: BLE001
-            self._emit("error", operation="lag_sample")
-        else:
-            self._emit("topic_lag", age_seconds=age, timestamp_seconds=time.time())
+    async def _sample_lag(self, interval: float) -> None:
+        while self.running:
+            try:
+                with anyio.fail_after(min(interval, self._config.timer_sub.effective_command_timeout)):
+                    age = await self._outer_config.store.oldest_due_age(self._config.full_topic)
+            except Exception:  # noqa: BLE001
+                self._emit("error", operation="lag_sample")
+            else:
+                self._emit("topic_lag", age_seconds=age, timestamp_seconds=time.time())
+            await anyio.sleep(interval)
 
     @override
     async def stop(self) -> None:

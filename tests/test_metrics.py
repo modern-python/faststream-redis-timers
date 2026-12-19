@@ -186,3 +186,41 @@ def test_opentelemetry_recorder() -> None:
         assert gauge.data_points[0].value == 1.0
     finally:
         provider.shutdown()
+
+
+async def test_blocked_lag_sample_does_not_block_delivery_and_is_cancelled(redis_client: Redis) -> None:
+    sampling = asyncio.Event()
+    cancelled = asyncio.Event()
+    committed = asyncio.Event()
+
+    def record(event: str, _tags: Mapping[str, Any]) -> None:
+        if event == "committed":
+            committed.set()
+
+    async def blocked_sample(_topic: str) -> float:
+        sampling.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+        return 0.0
+
+    broker = TimersBroker(
+        redis_client,
+        timeline_key=uuid.uuid4().hex,
+        payloads_key=uuid.uuid4().hex,
+        metrics_recorder=record,
+        topic_lag_interval_seconds=60,
+    )
+
+    @broker.subscriber("reminders", polling_interval=0.01, command_timeout=30)
+    async def handler(_body: str) -> None:
+        pass
+
+    with patch.object(broker.config.broker_config.store, "oldest_due_age", side_effect=blocked_sample):
+        async with broker, asyncio.timeout(3):
+            await sampling.wait()
+            await broker.publish("hello", topic="reminders")
+            await committed.wait()
+            assert not cancelled.is_set()
+        await asyncio.wait_for(cancelled.wait(), timeout=3)

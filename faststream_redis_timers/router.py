@@ -80,7 +80,7 @@ class TimersRouter(TimersRegistrator, BrokerRouter[TimerMessage, BrokerConfig]):
         handlers: Iterable[TimersRoute] = (),
         *,
         dependencies: Sequence[Dependant] = (),
-        middlewares: Sequence[BrokerMiddleware[TimerMessage]] = (),
+        middlewares: Sequence[BrokerMiddleware[TimerMessage, Any]] = (),
         parser: CustomCallable | None = None,
         decoder: CustomCallable | None = None,
         include_in_schema: bool | None = None,

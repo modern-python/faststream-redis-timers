@@ -29,7 +29,7 @@ dependencies = [
 
 [project.optional-dependencies]
 prometheus = ["prometheus-client>=0.19"]
-opentelemetry = ["opentelemetry-api>=1.21"]
+opentelemetry = ["opentelemetry-api>=1.21", "opentelemetry-sdk>=1.21"]
 
 [dependency-groups]
 dev = [

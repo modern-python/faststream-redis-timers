@@ -5,6 +5,8 @@ from collections.abc import Iterable, Mapping
 from opentelemetry import metrics
 from opentelemetry.metrics import CallbackOptions, Meter, MeterProvider, Observation
 
+from faststream_redis_timers.metrics import BROKER_SYSTEM
+
 
 class OpenTelemetryRecorder:
     def __init__(self, *, meter_provider: MeterProvider | None = None, meter: Meter | None = None) -> None:
@@ -25,7 +27,7 @@ class OpenTelemetryRecorder:
 
     @staticmethod
     def _attributes(topic: str) -> dict[str, typing.Any]:
-        return {"messaging.system": "redis_timers", "messaging.destination.name": topic}
+        return {"messaging.system": BROKER_SYSTEM, "messaging.destination.name": topic}
 
     def _ages(self, _options: CallbackOptions) -> Iterable[Observation]:
         with self._lock:

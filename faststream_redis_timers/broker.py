@@ -127,7 +127,7 @@ class TimersBroker(
         decoder: CustomCallable | None = None,
         parser: CustomCallable | None = None,
         dependencies: Sequence[Dependant] = (),
-        middlewares: Sequence[type[BaseMiddleware] | BrokerMiddleware[TimerMessage]] = (),
+        middlewares: Sequence[type[BaseMiddleware] | BrokerMiddleware[TimerMessage, typing.Any]] = (),
         graceful_timeout: float | None = 15.0,
         routers: Sequence[Registrator[TimerMessage]] = (),
         # Logging args

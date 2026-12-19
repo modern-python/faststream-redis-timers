@@ -3,6 +3,7 @@ import typing
 from collections.abc import Callable, Mapping
 
 
+BROKER_SYSTEM = "redis_timers"
 MetricsRecorder = Callable[[str, Mapping[str, typing.Any]], None]
 
 _logger = logging.getLogger(__name__)

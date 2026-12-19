@@ -5,6 +5,11 @@ The recorder receives an event name and a mapping of tags. It runs synchronously
 on the event loop, so keep it non-blocking. Exceptions from the recorder are
 logged at DEBUG level and do not interrupt timer processing.
 
+Use native FastStream middleware for standard message metrics and distributed
+tracing, and the recorder for timer-specific scheduling, claim and settlement
+signals. Both can run on a single broker without registering duplicate metric
+families.
+
 ## Prometheus
 
 ```bash
@@ -14,10 +19,12 @@ uv add 'faststream-redis-timers[prometheus]'
 ```python
 from faststream_redis_timers import TimersBroker
 from faststream_redis_timers.metrics.prometheus import PrometheusRecorder
+from faststream_redis_timers.prometheus import TimersPrometheusMiddleware
 from prometheus_client import REGISTRY
 
 broker = TimersBroker(
     redis_client,
+    middlewares=[TimersPrometheusMiddleware(registry=REGISTRY, app_name="reminders")],
     metrics_recorder=PrometheusRecorder(registry=REGISTRY, app_name="reminders"),
     topic_lag_interval_seconds=60,
 )
@@ -25,8 +32,9 @@ broker = TimersBroker(
 
 Expose the registry with `prometheus_client.make_asgi_app` or your application's
 existing Prometheus integration. Metrics are labeled by application and topic.
-They use separate `faststream_redis_timers_*` names so they can coexist with
-FastStream middleware and outbox metrics.
+The middleware emits the standard `faststream_received_*` and
+`faststream_published_*` series with `broker="redis_timers"`. The recorder emits
+separate `faststream_redis_timers_*` series for timer operations.
 
 ## OpenTelemetry
 
@@ -36,9 +44,11 @@ uv add 'faststream-redis-timers[opentelemetry]'
 
 ```python
 from faststream_redis_timers.metrics.opentelemetry import OpenTelemetryRecorder
+from faststream_redis_timers.opentelemetry import TimersTelemetryMiddleware
 
 broker = TimersBroker(
     redis_client,
+    middlewares=[TimersTelemetryMiddleware()],
     metrics_recorder=OpenTelemetryRecorder(),
     topic_lag_interval_seconds=60,
 )
@@ -46,7 +56,9 @@ broker = TimersBroker(
 
 The recorder uses the configured global meter provider by default, or accepts an
 explicit `meter_provider` or `meter`. An application configures its own metric
-exporter. Instruments use the `messaging.redis_timers.*` prefix.
+exporter. The middleware also propagates trace context in timer headers and
+exports standard `messaging.process.*` and `messaging.publish.*` metrics. The
+recorder exports the additional `messaging.redis_timers.*` instruments.
 
 ## Events
 
@@ -70,14 +82,20 @@ timers this is the delay after lease expiration. Legacy timers with no claim
 token cannot be identified as reclaimed. No message ID, payload or exception
 message is recorded.
 
-Queue lag sampling is opt-in. The subscriber checks its sampling interval
-during the normal poll loop, including while its handler capacity is full.
+Topic lag sampling is opt-in. Each subscriber runs its sampler independently
+of delivery polling, including while its handler capacity is full. The sampler
+stops when the subscriber stops.
 Each sample reads at most one sorted-set entry. An empty due set reports zero.
 Future activations and active leases are excluded. Failed samples leave the
 previous age and timestamp intact. Alert separately on missing or stale samples.
 
-Fake `TestTimersBroker` delivery bypasses Redis and therefore does not produce
-real Redis lifecycle or lag metrics. Use a real broker to verify observability.
+Fake `TestTimersBroker` delivery exercises native middleware but bypasses Redis.
+Use a real broker to verify Redis lifecycle and lag metrics.
+
+Middleware processing status measures the handler invocation. The recorder
+reports whether a timer was actually committed or its lease was lost. For
+transactional pipeline scheduling, the middleware observes the publish call,
+while the recorder records the `queued` status.
 
 ## Operational queries
 
