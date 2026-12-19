@@ -41,6 +41,7 @@ class TimersBrokerConfig(BrokerConfig):
     connection: ConnectionState
     start_timeout: float = 3.0
     store: TimerStore
+    topic_lag_interval_seconds: float | None = None
 
     async def connect(self) -> None:
         await self.connection.connect()

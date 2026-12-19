@@ -14,6 +14,7 @@ nav:
       - Publisher: usage/publisher.md
       - Router: usage/router.md
       - Testing: usage/testing.md
+      - Observability: usage/observability.md
 theme:
   name: material
   variant: classic
