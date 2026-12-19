@@ -200,10 +200,9 @@ async def test_blocked_lag_sample_does_not_block_delivery_and_is_cancelled(redis
     async def blocked_sample(_topic: str) -> float:
         sampling.set()
         try:
-            await asyncio.Event().wait()
+            return await asyncio.Future[float]()
         finally:
             cancelled.set()
-        return 0.0
 
     broker = TimersBroker(
         redis_client,
