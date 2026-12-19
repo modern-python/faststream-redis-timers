@@ -27,11 +27,17 @@ dependencies = [
     "redis>=5.0.1",
 ]
 
+[project.optional-dependencies]
+prometheus = ["prometheus-client>=0.19"]
+opentelemetry = ["opentelemetry-api>=1.21", "opentelemetry-sdk>=1.21"]
+
 [dependency-groups]
 dev = [
     "pytest>=8",
     "pytest-asyncio>=0.24",
     "pytest-cov>=5",
+    "prometheus-client>=0.19",
+    "opentelemetry-sdk>=1.21",
 ]
 lint = [
     "ruff",

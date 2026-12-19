@@ -1,8 +1,10 @@
+import time
 import typing
 
 from faststream._internal.parser import DefaultCodec
 
 from faststream_redis_timers.envelope import TimerMessageFormat
+from faststream_redis_timers.metrics import _safe_emit
 from faststream_redis_timers.response import TimerPublishCommand
 
 
@@ -29,15 +31,29 @@ class TimersProducer:
         self.serializer = serializer
 
     async def publish(self, cmd: TimerPublishCommand) -> None:
-        payload = await TimerMessageFormat.encode(
-            message=cmd.body,
-            reply_to=cmd.reply_to,
-            headers=cmd.headers,
-            correlation_id=cmd.correlation_id or "",
-            serializer=self.serializer,
-        )
-        await self._store.schedule(
-            cmd.destination, cmd.timer_id, payload, cmd.activate_at.timestamp(), pipeline=cmd.pipeline
+        started = time.monotonic()
+        try:
+            payload = await TimerMessageFormat.encode(
+                message=cmd.body,
+                reply_to=cmd.reply_to,
+                headers=cmd.headers,
+                correlation_id=cmd.correlation_id or "",
+                serializer=self.serializer,
+            )
+            await self._store.schedule(
+                cmd.destination, cmd.timer_id, payload, cmd.activate_at.timestamp(), pipeline=cmd.pipeline
+            )
+        except Exception:
+            _safe_emit(self._store.metrics_recorder, "error", {"topic": cmd.destination, "operation": "publish"})
+            raise
+        _safe_emit(
+            self._store.metrics_recorder,
+            "published",
+            {
+                "topic": cmd.destination,
+                "status": "queued" if cmd.pipeline is not None else "success",
+                "duration_seconds": time.monotonic() - started,
+            },
         )
 
     async def cancel(self, full_topic: str, timer_id: str) -> None:

@@ -5,12 +5,15 @@ interface; the raw Redis key derivation and Lua dispatch stay behind it.
 """
 
 import hashlib
+import time
 import typing
 import uuid
 from dataclasses import dataclass
 
 from redis.client import NEVER_DECODE
 from redis.exceptions import NoScriptError
+
+from faststream_redis_timers.metrics import MetricsRecorder, _noop_recorder, _safe_emit
 
 
 if typing.TYPE_CHECKING:
@@ -28,9 +31,10 @@ if not payload then
     redis.call('HDEL', KEYS[3], ARGV[1])
     return nil
 end
+local reclaimed = redis.call('HEXISTS', KEYS[3], ARGV[1])
 redis.call('ZADD', KEYS[1], ARGV[3], ARGV[1])
 redis.call('HSET', KEYS[3], ARGV[1], ARGV[4])
-return payload
+return {payload, score, reclaimed}
 """
 
 _REMOVE_LUA = """\
@@ -96,11 +100,13 @@ class TimerStore:
         timeline_key: str,
         payloads_key: str,
         claims_key: str | None = None,
+        metrics_recorder: MetricsRecorder = _noop_recorder,
     ) -> None:
         self._connection = connection
         self._timeline_key = timeline_key
         self._payloads_key = payloads_key
         self._claims_key_prefix = claims_key
+        self.metrics_recorder = metrics_recorder
 
     @property
     def timeline_key(self) -> str:
@@ -205,7 +211,7 @@ class TimerStore:
         client = self._connection.client
         claim_score = now + lease_ttl
         token = uuid.uuid4().hex
-        result: bytes | None = await _eval_cached(
+        result: tuple[bytes, bytes, int] | None = await _eval_cached(
             client,
             _CLAIM_LUA,
             _CLAIM_SHA,
@@ -218,12 +224,25 @@ class TimerStore:
             claim_score,
             token,
         )
-        return TimerClaim(result, token) if result is not None else None
+        if result is None:
+            _safe_emit(self.metrics_recorder, "claim_contested", {"topic": full_topic})
+            return None
+        payload, score, reclaimed = result
+        _safe_emit(
+            self.metrics_recorder,
+            "claimed",
+            {
+                "topic": full_topic,
+                "delay_seconds": max(0.0, now - float(score)),
+                "reclaimed": bool(reclaimed),
+            },
+        )
+        return TimerClaim(payload, token)
 
     async def commit(self, full_topic: str, timer_id: str | bytes, token: str) -> None:
         """Remove only the currently owned claim; stale completion is a no-op."""
         tl_key, pl_key, cl_key = self._protocol_keys(full_topic)
-        await _eval_cached(
+        committed = await _eval_cached(
             self._connection.client,
             _COMMIT_LUA,
             _COMMIT_SHA,
@@ -234,6 +253,13 @@ class TimerStore:
             timer_id,
             token,
         )
+        _safe_emit(self.metrics_recorder, "committed" if committed else "lease_lost", {"topic": full_topic})
+
+    async def oldest_due_age(self, full_topic: str) -> float:
+        now = time.time()
+        timeline, _ = self._keys(full_topic)
+        rows = await self._connection.client.zrangebyscore(timeline, "-inf", now, start=0, num=1, withscores=True)
+        return max(0.0, now - rows[0][1]) if rows else 0.0
 
     async def remove(self, full_topic: str, timer_id: str) -> None:
         """Remove a timer from both the timeline and the payloads hash atomically.

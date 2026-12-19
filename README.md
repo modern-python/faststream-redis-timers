@@ -189,6 +189,8 @@ broker = TimersBroker(
 
 ## Links
 
+- [Observability](https://faststream-redis-timers.modern-python.org/usage/observability/) (Prometheus and OpenTelemetry)
+
 - [Documentation](https://faststream-redis-timers.modern-python.org)
 - [PyPI](https://pypi.org/project/faststream-redis-timers)
 - [License](https://github.com/modern-python/faststream-redis-timers/blob/main/LICENSE)

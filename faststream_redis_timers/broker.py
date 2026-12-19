@@ -1,4 +1,5 @@
 import logging
+import math
 import sys
 import typing
 from collections.abc import Iterable, Sequence
@@ -26,6 +27,7 @@ from typing_extensions import override
 
 from faststream_redis_timers.configs import ConnectionState, RedisClient, TimersBrokerConfig
 from faststream_redis_timers.message import TimerMessage
+from faststream_redis_timers.metrics import MetricsRecorder, _noop_recorder
 from faststream_redis_timers.publisher.producer import TimersProducer
 from faststream_redis_timers.registrator import TimersRegistrator
 from faststream_redis_timers.response import TimerPublishCommand, resolve_activate_at
@@ -120,10 +122,12 @@ class TimersBroker(
         payloads_key: str = "timers_payloads",
         claims_key: str | None = None,
         start_timeout: float = 3.0,
+        metrics_recorder: MetricsRecorder | None = None,
+        topic_lag_interval_seconds: float | None = None,
         decoder: CustomCallable | None = None,
         parser: CustomCallable | None = None,
         dependencies: Sequence[Dependant] = (),
-        middlewares: Sequence[type[BaseMiddleware] | BrokerMiddleware[TimerMessage]] = (),
+        middlewares: Sequence[type[BaseMiddleware] | BrokerMiddleware[TimerMessage, typing.Any]] = (),
         graceful_timeout: float | None = 15.0,
         routers: Sequence[Registrator[TimerMessage]] = (),
         # Logging args
@@ -142,13 +146,25 @@ class TimersBroker(
                 "Redis (Sentinel-managed primary/replica setups are supported)."
             )
             raise TypeError(msg)
+        if topic_lag_interval_seconds is not None and (
+            not math.isfinite(topic_lag_interval_seconds) or topic_lag_interval_seconds <= 0
+        ):
+            msg = "topic_lag_interval_seconds must be finite and positive"
+            raise ValueError(msg)
         fd_config = FastDependsConfig(use_fastdepends=apply_types)
         connection = ConnectionState(client)
-        store = TimerStore(connection, timeline_key, payloads_key, claims_key)
+        store = TimerStore(
+            connection,
+            timeline_key,
+            payloads_key,
+            claims_key,
+            metrics_recorder if metrics_recorder is not None else _noop_recorder,
+        )
         broker_config = TimersBrokerConfig(
             connection=connection,
             start_timeout=start_timeout,
             store=store,
+            topic_lag_interval_seconds=topic_lag_interval_seconds,
             broker_middlewares=middlewares,
             broker_parser=parser,
             broker_decoder=decoder,

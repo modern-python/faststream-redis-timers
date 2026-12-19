@@ -31,11 +31,13 @@ class TimerStreamMessage(StreamMessage["TimerMessage"]):
         self,
         *args: typing.Any,
         _remove: "Callable[[], Awaitable[None]] | None" = None,
+        _on_nack: "Callable[[], None] | None" = None,
         _discard_corrupt: "Callable[[], Awaitable[typing.NoReturn]] | None" = None,
         **kwargs: typing.Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self._remove = _remove
+        self._on_nack = _on_nack
         self._discard_corrupt = _discard_corrupt
 
     async def decode(self) -> typing.Any:
@@ -57,3 +59,8 @@ class TimerStreamMessage(StreamMessage["TimerMessage"]):
         if self.committed is None:
             await self._commit()
         await super().reject()
+
+    async def nack(self) -> None:
+        if self.committed is None and self._on_nack is not None:
+            self._on_nack()
+        await super().nack()

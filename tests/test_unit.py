@@ -695,7 +695,9 @@ async def test_timer_store_claim_found() -> None:
 
     store = TimerStore(ConnectionState(client), "tl", "pl")
 
-    with patch("faststream_redis_timers.store._eval_cached", new=AsyncMock(return_value=payload)) as mock_eval:
+    with patch(
+        "faststream_redis_timers.store._eval_cached", new=AsyncMock(return_value=[payload, b"999", 0])
+    ) as mock_eval:
         result = await store.claim("topic", "id-1", 1000.0, 30)
 
     assert result is not None

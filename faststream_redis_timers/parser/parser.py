@@ -7,6 +7,7 @@ from faststream.message import decode_message
 
 from faststream_redis_timers.envelope import TimerMessageFormat
 from faststream_redis_timers.message import TimerStreamMessage
+from faststream_redis_timers.metrics import _safe_emit
 
 
 if typing.TYPE_CHECKING:
@@ -36,15 +37,27 @@ class TimerParser:
             correlation_id=headers.get("correlation_id", timer_id),
             reply_to=headers.get("reply_to", ""),
             _remove=partial(self._remove, timer_id, token),
+            _on_nack=self._on_nack,
             _discard_corrupt=discard_corrupt,
+        )
+
+    def _on_nack(self) -> None:
+        _safe_emit(
+            self._config._outer_config.store.metrics_recorder,  # noqa: SLF001
+            "nacked",
+            {"topic": self._config.full_topic},
         )
 
     async def _remove(self, timer_id: str, token: str | None) -> None:
         if token is None:
             return
         store = self._config._outer_config.store  # noqa: SLF001
-        with anyio.fail_after(self._config.timer_sub.effective_command_timeout):
-            await store.commit(self._config.full_topic, timer_id, token)
+        try:
+            with anyio.fail_after(self._config.timer_sub.effective_command_timeout):
+                await store.commit(self._config.full_topic, timer_id, token)
+        except Exception:
+            _safe_emit(store.metrics_recorder, "error", {"topic": self._config.full_topic, "operation": "commit"})
+            raise
 
     async def _discard_corrupt(self, timer_id: str, token: str | None, size: int, error: ValueError) -> typing.NoReturn:
         outer_config = self._config._outer_config  # noqa: SLF001
