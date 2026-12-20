@@ -174,9 +174,10 @@ Run multiple `TimersBroker` processes against the same Redis keys. The Lua
 claim script ensures each due timer is leased by exactly one worker at a
 time; failover is automatic via lease expiry.
 
-Supports single-primary Redis, including Sentinel-managed primary/replica
-setups. Redis Cluster is **not** supported: each topic's timeline and
-payload keys must live on the same node, and the broker raises a
+Supports single-primary Redis and Valkey, including Sentinel-managed primary/replica
+setups. Valkey 9.2.2 passed the existing test suite and all three Sentinel failover
+drills using the same `redis.asyncio.Redis` client. Cluster mode remains unsupported
+because each topic's timer keys must live on the same node. The broker raises a
 `TypeError` if constructed with a `RedisCluster` client.
 
 ```python

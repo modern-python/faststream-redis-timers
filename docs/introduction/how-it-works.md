@@ -92,6 +92,6 @@ Fencing protects Redis timer state. It cannot retract external effects from a ha
 
 ## Operational requirements
 
-`faststream-redis-timers` is designed for a **single-primary Redis** (Sentinel-managed primary/replica setups are supported; Redis Cluster is not: constructing `TimersBroker` with a `RedisCluster` client raises `TypeError`).
+`faststream-redis-timers` is designed for a **single-primary Redis or Valkey** deployment, including Sentinel-managed primary/replica setups. Cluster mode is unsupported, and constructing `TimersBroker` with a `RedisCluster` client raises `TypeError`.
 
 Multiple brokers polling the same Redis derive timer due-times and lease deadlines from each broker's local wall clock. Keep all broker hosts NTP-synchronised: clock skew larger than `lease_ttl` between brokers can cause a clock-fast broker to re-lease a timer that another broker is still actively processing, producing duplicate delivery to handlers. The default `lease_ttl=30s` tolerates seconds of NTP drift; tune `lease_ttl` upward if your environment cannot guarantee sub-second sync.
